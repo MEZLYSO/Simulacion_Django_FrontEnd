@@ -158,6 +158,59 @@ const RecordsTable = ({ records }) => {
   );
 };
 
+const formatPercentage = (value) => {
+  if (typeof value !== "number" || Number.isNaN(value)) {
+    return "N/D";
+  }
+  return `${(value * 100).toFixed(1)}%`;
+};
+
+const MetricsTable = ({ metrics, macro }) => {
+  if (!metrics?.length) {
+    return null;
+  }
+
+  return (
+    <div className="rounded-lg border border-slate-200 bg-white shadow-sm">
+      <div className="overflow-auto">
+        <table className="min-w-full divide-y divide-slate-200 text-left text-xs text-slate-600">
+          <thead className="bg-slate-50 text-slate-500">
+            <tr>
+              <th className="px-4 py-2 font-semibold uppercase tracking-wide">Clase</th>
+              <th className="px-4 py-2 font-semibold uppercase tracking-wide">Soporte</th>
+              <th className="px-4 py-2 font-semibold uppercase tracking-wide">Precisión</th>
+              <th className="px-4 py-2 font-semibold uppercase tracking-wide">Recall</th>
+              <th className="px-4 py-2 font-semibold uppercase tracking-wide">F1</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {metrics.map((row) => (
+              <tr key={row.label}>
+                <td className="px-4 py-2 font-medium text-slate-700">{row.label}</td>
+                <td className="px-4 py-2 text-slate-600">{row.support}</td>
+                <td className="px-4 py-2 text-slate-600">{formatPercentage(row.precision)}</td>
+                <td className="px-4 py-2 text-slate-600">{formatPercentage(row.recall)}</td>
+                <td className="px-4 py-2 text-slate-600">{formatPercentage(row.f1)}</td>
+              </tr>
+            ))}
+          </tbody>
+          {macro && (
+            <tfoot className="bg-slate-50">
+              <tr>
+                <td className="px-4 py-2 font-semibold text-slate-700">Promedio macro</td>
+                <td className="px-4 py-2 text-slate-600">—</td>
+                <td className="px-4 py-2 text-slate-600">{formatPercentage(macro.precision)}</td>
+                <td className="px-4 py-2 text-slate-600">{formatPercentage(macro.recall)}</td>
+                <td className="px-4 py-2 text-slate-600">{formatPercentage(macro.f1)}</td>
+              </tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+    </div>
+  );
+};
+
 const Navigation = ({ activeView, onNavigate }) => {
   const buttons = [
     { key: "preview", label: "Vista previa" },
@@ -438,6 +491,109 @@ function App() {
 
   const datasetRows = useMemo(() => datasetResult?.results ?? [], [datasetResult]);
   const displayedDatasetRows = useMemo(() => datasetRows.slice(0, 100), [datasetRows]);
+  const datasetSummary = useMemo(() => {
+    if (!datasetRows.length) {
+      return null;
+    }
+
+    const labelStats = new Map();
+    const ensureStats = (label) => {
+      if (!labelStats.has(label)) {
+        labelStats.set(label, { label, tp: 0, fp: 0, fn: 0, support: 0 });
+      }
+      return labelStats.get(label);
+    };
+
+    let correct = 0;
+    let incorrect = 0;
+    let labeled = 0;
+
+    datasetRows.forEach((row) => {
+      const prediction = row?.prediction != null ? String(row.prediction) : "N/D";
+      ensureStats(prediction);
+
+      if (row?.correct === true) {
+        correct += 1;
+      } else if (row?.correct === false) {
+        incorrect += 1;
+      }
+
+      if (row?.actual != null) {
+        const actual = String(row.actual);
+        labeled += 1;
+
+        const actualStats = ensureStats(actual);
+        actualStats.support += 1;
+
+        if (prediction === actual) {
+          actualStats.tp += 1;
+        } else {
+          actualStats.fn += 1;
+          const predictedStats = ensureStats(prediction);
+          predictedStats.fp += 1;
+        }
+      }
+    });
+
+    const metrics = Array.from(labelStats.values())
+      .filter((stats) => stats.support > 0 || stats.fp > 0 || stats.tp > 0)
+      .map((stats) => {
+        const precisionDen = stats.tp + stats.fp;
+        const recallDen = stats.support;
+        const precision = precisionDen ? stats.tp / precisionDen : null;
+        const recall = recallDen ? stats.tp / recallDen : null;
+        const f1 =
+          typeof precision === "number" && typeof recall === "number" && precision + recall
+            ? (2 * precision * recall) / (precision + recall)
+            : null;
+
+        return {
+          label: stats.label,
+          support: stats.support,
+          precision,
+          recall,
+          f1,
+        };
+      })
+      .sort((a, b) => {
+        if (b.support !== a.support) {
+          return b.support - a.support;
+        }
+        return a.label.localeCompare(b.label);
+      });
+
+    const macroBase = metrics.filter((row) => row.support > 0);
+    let macro = null;
+    if (macroBase.length) {
+      const accum = macroBase.reduce(
+        (acc, row) => ({
+          precision: acc.precision + (typeof row.precision === "number" ? row.precision : 0),
+          recall: acc.recall + (typeof row.recall === "number" ? row.recall : 0),
+          f1: acc.f1 + (typeof row.f1 === "number" ? row.f1 : 0),
+          countPrecision: acc.countPrecision + (typeof row.precision === "number" ? 1 : 0),
+          countRecall: acc.countRecall + (typeof row.recall === "number" ? 1 : 0),
+          countF1: acc.countF1 + (typeof row.f1 === "number" ? 1 : 0),
+        }),
+        { precision: 0, recall: 0, f1: 0, countPrecision: 0, countRecall: 0, countF1: 0 }
+      );
+
+      macro = {
+        precision: accum.countPrecision ? accum.precision / accum.countPrecision : null,
+        recall: accum.countRecall ? accum.recall / accum.countRecall : null,
+        f1: accum.countF1 ? accum.f1 / accum.countF1 : null,
+      };
+    }
+
+    return {
+      total: datasetRows.length,
+      labeled,
+      unlabeled: datasetRows.length - labeled,
+      correct,
+      incorrect,
+      metricsByClass: metrics,
+      macroAverages: macro,
+    };
+  }, [datasetRows]);
 
   return (
     <div className="min-h-screen bg-slate-100 pb-16">
@@ -911,6 +1067,64 @@ function App() {
                       </p>
                     </div>
                   </div>
+
+                  {datasetSummary && (
+                    <div className="space-y-4">
+                      <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-4">
+                        <div className="rounded-lg bg-slate-50 p-4">
+                          <p className="text-xs uppercase text-slate-400">Con etiqueta</p>
+                          <p className="mt-1 font-medium text-slate-700">{datasetSummary.labeled}</p>
+                          <p className="text-xs text-slate-500">
+                            {formatPercentage(
+                              datasetSummary.total
+                                ? datasetSummary.labeled / datasetSummary.total
+                                : null
+                            )}
+                          </p>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 p-4">
+                          <p className="text-xs uppercase text-slate-400">Sin etiqueta</p>
+                          <p className="mt-1 font-medium text-slate-700">{datasetSummary.unlabeled}</p>
+                          <p className="text-xs text-slate-500">
+                            {formatPercentage(
+                              datasetSummary.total
+                                ? datasetSummary.unlabeled / datasetSummary.total
+                                : null
+                            )}
+                          </p>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 p-4">
+                          <p className="text-xs uppercase text-slate-400">Aciertos</p>
+                          <p className="mt-1 font-medium text-slate-700">{datasetSummary.correct}</p>
+                          <p className="text-xs text-slate-500">
+                            {formatPercentage(
+                              datasetSummary.labeled
+                                ? datasetSummary.correct / datasetSummary.labeled
+                                : null
+                            )}
+                          </p>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 p-4">
+                          <p className="text-xs uppercase text-slate-400">Errores</p>
+                          <p className="mt-1 font-medium text-slate-700">{datasetSummary.incorrect}</p>
+                          <p className="text-xs text-slate-500">
+                            {formatPercentage(
+                              datasetSummary.labeled
+                                ? datasetSummary.incorrect / datasetSummary.labeled
+                                : null
+                            )}
+                          </p>
+                        </div>
+                      </div>
+
+                      {datasetSummary.metricsByClass.length > 0 && (
+                        <MetricsTable
+                          metrics={datasetSummary.metricsByClass}
+                          macro={datasetSummary.macroAverages}
+                        />
+                      )}
+                    </div>
+                  )}
 
                   {datasetRows.length > 100 && (
                     <p className="text-xs text-slate-500">
